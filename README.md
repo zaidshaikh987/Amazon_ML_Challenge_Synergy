@@ -1,425 +1,406 @@
-﻿# Amazon ML Challenge 2025 - Smart Product Pricing
 
-An optimized machine learning solution for predicting product prices using the best-in-class models for multimodal features (text + images).
+# Amazon ML Challenge 2025 — Smart Product Pricing
 
-## 🎯 Project Overview
+A multimodal machine learning project for predicting product prices using product-catalog text and product images. The project explores text representation, pretrained visual embeddings, feature fusion, gradient-boosting regressors, and SMAPE-based evaluation.
 
-This project implements an optimized pipeline that combines:
-- **Best Text Model**: sentence-transformers/all-MiniLM-L12-v2 (384-dim, Apache 2.0)
-- **Best Image Model**: openai/clip-vit-base-patch32 (512-dim, MIT)
-- **Optimized Regressor**: LightGBM with log1p target transformation
-- **Robust Pipeline**: Fallback mechanisms for reliability
-- **Cross-validation** with SMAPE optimization
+> **Results transparency:** The best measured validation result documented in the experiment notes is approximately **45% SMAPE**, using TF-IDF text features, EfficientNetV2B0 image embeddings, and an ensemble of XGBoost, LightGBM, and CatBoost. Other model combinations and architectures described below are experiments or optimization directions; they should not be interpreted as part of the measured best run unless the corresponding training artifacts and logs are available.
 
-**Target Performance**: SMAPE < 20% on validation set
+---
 
-## 🏗️ Architecture & Data Flow
+## Table of Contents
 
-### Pipeline Overview
-```
-Raw Data → Image Download → Optimized Embeddings → LightGBM Training → Prediction
-    ↓           ↓              ↓                      ↓              ↓
-  CSV Files → Images → MiniLM-L12-v2 + CLIP → Log1p Transform → SMAPE Optimization
-```
+- [Problem Statement](#problem-statement)
+- [System Architecture](#system-architecture)
+- [Dataset and Exploratory Data Analysis](#dataset-and-exploratory-data-analysis)
+- [Preprocessing](#preprocessing)
+- [Feature Extraction](#feature-extraction)
+- [Model Experiments and Results](#model-experiments-and-results)
+- [Evaluation Metric](#evaluation-metric)
+- [End-to-End Workflow](#end-to-end-workflow)
+- [Repository Structure](#repository-structure)
+- [Technology Stack](#technology-stack)
+- [Limitations and Reproducibility](#limitations-and-reproducibility)
+- [Future Improvements](#future-improvements)
+- [References](#references)
 
-### Detailed Data Flow
+## Problem Statement
 
-#### 1. **Data Input** 📊
-- **Training Data**: `student_resource/dataset/train.csv` (75k samples)
-- **Test Data**: `student_resource/dataset/test.csv` (75k samples)
-- **Sample Data**: `student_resource/dataset/sample_test.csv` (100 samples)
+Given a product's catalog information—such as item name, description, brand, bullet points, and quantity/value details—along with its corresponding image, predict the product's selling price.
 
-#### 2. **Image Processing** 🖼️
+This is a **multimodal regression** problem because the model learns from two different data modalities:
+
+- **Text:** Product name, description, brand, bullet points, and extracted specifications.
+- **Image:** Visual appearance, packaging, product type, and other visual cues.
+
+The competition metric used in the project was **Symmetric Mean Absolute Percentage Error (SMAPE)**.
+
+## System Architecture
+
+The following diagram illustrates the main experimental pipeline associated with the reported best validation result. Text and image features are extracted independently, combined into a multimodal feature matrix, and passed to a gradient-boosting ensemble.
+
+![Amazon ML Challenge 2025 Architecture](amazon_ml_assets/amazon_ml_architecture.png)
+
+### Pipeline Stages
+
+1. **Catalog and Image Input:** Read product metadata and image links from the dataset.
+2. **Data Preparation:** Clean text fields, parse quantity information, download images, and handle unavailable or corrupted image files.
+3. **Text Representation:** Convert catalog text into TF-IDF features; SVD was also explored to reduce dimensionality.
+4. **Visual Representation:** Extract feature vectors from pretrained image models. EfficientNetV2B0 gave the best reported result among the image encoders tested.
+5. **Feature Fusion:** Combine the text and image representations into a single feature matrix.
+6. **Regression:** Train and compare gradient-boosting models, including XGBoost, LightGBM, and CatBoost.
+7. **Evaluation and Prediction:** Evaluate validation predictions with SMAPE and generate price predictions.
+
+## Dataset and Exploratory Data Analysis
+
+The dataset contains product metadata, image links, and target prices.
+
+The project notes describe a dataset with approximately **75,000 training rows and 75,000 test rows**. After the cleaning steps described in the experiments, the final cleaned training dataset contained **56,102 samples**.
+
+These figures refer to different processing stages in the project notes; confirm the exact competition files and row counts when reproducing the experiments.
+
+### Image Analysis
+
+The image EDA included:
+
+- Examining minimum, maximum, and average image dimensions.
+- Checking image availability and matching image records to catalog samples.
+- Identifying duplicate image files across product records.
+- Detecting one missing and one corrupted image in the training set.
+- Using zero-valued dummy embeddings for missing or corrupted images during embedding generation.
+
+Duplicate image files do not necessarily mean duplicate product records: multiple catalog entries can point to the same image.
+
+### Text and Structured-Data Analysis
+
+The catalog fields considered included:
+
+- Item name
+- Product description
+- Brand name
+- Bullet points
+- Numeric value or quantity
+- Unit, such as ounce or fluid ounce
+
+The EDA also examined the distribution of numeric values and prices, missing fields, and the predictive usefulness of catalog attributes. The experiment notes identified `item_name` as an especially useful signal, with structured attributes such as value and unit also providing useful information.
+
+## Preprocessing
+
+### Text Preprocessing
+
+The text-processing experiments included:
+
+- Cleaning punctuation and unnecessary symbols.
+- Extracting useful catalog fields.
+- Handling missing values in important fields.
+- Parsing numeric quantities and their associated units.
+- Creating a combined text representation from product metadata.
+- Applying TF-IDF vectorization.
+- Experimenting with truncated Singular Value Decomposition (SVD) to reduce the TF-IDF feature space.
+
+**Reproducibility note:** Dropping rows with missing values can reduce the available training data. In a production pipeline, consider explicit missing-value indicators or fallback text rather than automatically discarding every incomplete record.
+
+### Image Preprocessing
+
+The image pipeline included:
+
+- Reading image links from the catalog.
+- Downloading images and associating them with product records.
+- Checking image dimensions and decoding validity.
+- Handling missing and corrupted images.
+- Generating fallback zero embeddings when an image could not be used.
+- Extracting and caching pretrained image features.
+
+### Outlier Handling
+
+The experiments explored the Interquartile Range (IQR) method for identifying extreme values in numeric fields such as price and quantity/value.
+
+Outlier removal should be performed using the training data only and validated carefully: unusually expensive products can be legitimate examples, not necessarily data errors.
+
+## Feature Extraction
+
+### 1. Text Features
+
+Several text representations were explored:
+
+| Representation | Purpose |
+|---|---|
+| TF-IDF | Sparse lexical representation of product catalog text |
+| TF-IDF + SVD | Lower-dimensional dense representation of TF-IDF features |
+| BERT Embeddings | Context-aware representation of product text |
+| BERT with PEFT/LoRA | Parameter-efficient adaptation explored for product-catalog text |
+| Sentence Transformers / MiniLM | Lightweight semantic embeddings described in the optimized-pipeline notes |
+
+The reported best experiment used **TF-IDF-based text features**. The MiniLM pipeline is documented as an additional embedding approach, not as the source of the approximately 45% measured result.
+
+### 2. Image Features
+
+Pretrained visual models were evaluated for extracting image embeddings:
+
+- EfficientNetV2-S
+- EfficientNetB7
+- ResNet50
+- EfficientNetV2B0
+- CLIP / BLIP experiments
+
+The feature vectors were extracted from pretrained model representations and stored for reuse during downstream training.
+
+**Best reported image encoder: EfficientNetV2B0.**
+
+The separate optimized-pipeline notes also describe `openai/clip-vit-base-patch32` as a 512-dimensional image encoder. CLIP is an additional representation option; do not assume it was used in the reported best EfficientNetV2B0 experiment.
+
+### 3. Structured Features
+
+The project also considered structured catalog attributes, particularly:
+
+- Numeric product quantity/value.
+- Unit information.
+- Brand and product-category indicators.
+- Item/pack quantity patterns.
+
+Regex-based quantity parsing and engineered indicators (including IPQ, brand, and category features) are described in the project notes. Their exact contribution to the best validation score was not separately recorded.
+
+### 4. Feature Fusion
+
+For the reported experimental approach, text and image features were combined into a multimodal representation before regression.
+
+The optimized-pipeline notes describe one possible embedding configuration:
+
+- MiniLM text embedding: 384 dimensions.
+- CLIP image embedding: 512 dimensions.
+- Concatenated representation: 896 dimensions.
+
+This 896-dimensional configuration belongs to the MiniLM + CLIP pipeline and should not be confused with the TF-IDF + EfficientNetV2B0 experiment, whose final dimensionality depends on the TF-IDF vocabulary, any SVD settings, and the selected image encoder output.
+
+## Model Experiments and Results
+
+The project compared multiple feature/model combinations.
+
+| Experiment | Text Features | Image Features | Model | Recorded Outcome |
+|---|---|---|---|---|
+| 1 | TF-IDF | None | Linear Regression, XGBoost | Text-only baseline |
+| 2 | TF-IDF | EfficientNetV2-S | XGBoost | Moderate improvement noted |
+| 3 | BERT embeddings | None | Neural regression head | Contextual-text experiment |
+| 4 | TF-IDF | EfficientNetV2B0 | XGBoost + LightGBM + CatBoost ensemble | **Best reported validation result: approximately 45% SMAPE** |
+| 5 | MiniLM embeddings | CLIP embeddings | LightGBM | Separate optimized-pipeline approach; no verified score available in the experiment summary |
+| 6 | Fine-tuned BERT / LoRA | Various image encoders | Neural regression experiments | Explored; no verified best score recorded |
+
+### Best Reported Experiment
+
+The best documented validation combination was:
+
+- **Text:** TF-IDF features.
+- **Image:** EfficientNetV2B0 pretrained embeddings.
+- **Regressors:** XGBoost, LightGBM, and CatBoost.
+- **Validation metric:** Approximately 45% SMAPE.
+
+The available notes do not preserve the final model artifacts, exact ensemble weights, complete hyperparameters, or full validation logs. Therefore, the result is reported as an approximate experiment summary rather than a fully reproducible benchmark.
+
+### Additional Optimized-Pipeline Direction
+
+A separate pipeline description documents the following configuration:
+
+| Component | Configuration |
+|---|---|
+| Text encoder | `sentence-transformers/all-MiniLM-L12-v2` |
+| Text embedding size | 384 |
+| Image encoder | `openai/clip-vit-base-patch32` |
+| Image embedding size | 512 |
+| Combined embedding size | 896 |
+| Regressor | LightGBM |
+| Target transformation | `log1p(price)` |
+| Validation | Cross-validation with SMAPE evaluation |
+
+The **<20% SMAPE** value in that pipeline description is a target, not a verified achieved result. The associated training-time and inference-time estimates are also not treated as measured benchmarks here.
+
+### Advanced Architecture Explored as a Design Direction
+
+The project notes also outline a more advanced hybrid architecture involving:
+
+- A Qwen-family text encoder.
+- A Marqo e-commerce image encoder.
+- Learnable embeddings for categorical units and numerical projections for scalar quantities.
+- A gated fusion layer.
+- A residual MLP regression head.
+- A possible ensemble with LightGBM, XGBoost, and CatBoost.
+
+This is an architectural direction documented in the notes. The available experiment summary does not establish that this entire architecture was trained successfully or produced the reported best score. It is therefore kept separate from the measured experimental pipeline.
+
+## Evaluation Metric
+
+### Symmetric Mean Absolute Percentage Error (SMAPE)
+
+SMAPE measures the relative difference between actual and predicted values, using the average magnitude of the two values as the denominator.
+
+\[
+\operatorname{SMAPE} =
+\frac{100\%}{n}
+\sum_{i=1}^{n}
+\frac{2|y_i-\hat{y}_i|}
+{|y_i|+|\hat{y}_i|}
+\]
+
+Where:
+
+- \(y_i\) is the actual product price.
+- \(\hat{y}_i\) is the predicted product price.
+- \(n\) is the number of observations.
+
+Lower SMAPE indicates better predictions. When both actual and predicted values are zero, implementations should explicitly handle the zero denominator.
+
+### Why SMAPE?
+
+- It expresses prediction error in relative rather than absolute terms.
+- It treats overprediction and underprediction symmetrically in the formula.
+- It makes errors across different price scales easier to compare.
+
+## End-to-End Workflow
+
+The following commands reflect the modular script structure described in the project notes. Check the actual script arguments and available files in your repository before running them.
+
+### 1. Environment Setup
+
 ```bash
-python src/download_images.py --input dataset.csv --out_dir images/ --workers 8
-```
-- **Input**: CSV with `image_link` column
-- **Process**: Multi-threaded download with retry logic
-- **Output**: Downloaded images in `images/` directory
-- **Features**: Robust error handling, progress tracking
-
-#### 3. **Optimized Feature Extraction** 🔍
-```bash
-python src/extract_embeddings.py --csv dataset.csv --image_dir images/ --out_dir embeddings/
-```
-- **Text Features**: 384-dimensional vectors (sentence-transformers/all-MiniLM-L12-v2)
-  - Semantic understanding of product descriptions
-  - Captures brand, model, and specifications
-  - Fast inference with excellent accuracy
-- **Image Features**: 512-dimensional vectors (openai/clip-vit-base-patch32)
-  - Visual understanding of product images
-  - Handles objects, text-on-package, backgrounds
-  - Trained on 400M+ image-text pairs
-
-#### 4. **Optimized Model Training** 🤖
-```bash
-python src/train_baseline.py --train_csv dataset.csv --emb_dir embeddings/ --out_dir models/
-```
-- **Model**: LightGBM with optimized hyperparameters
-- **Target Transform**: log1p(price) for better distribution
-- **Cross-Validation**: 5-fold stratified CV with SMAPE evaluation
-- **Features**: Concatenated text (384) + image (512) = 896 dimensions
-
-#### 5. **Prediction Generation** 📈
-```bash
-python src/predict.py --model models/baseline_lgb.pkl --test_csv dataset.csv --out submissions/
-```
-- **Process**: LightGBM prediction with log1p inverse transform
-- **Post-processing**: Positive price enforcement
-- **Output**: `test_out.csv` in required format
-
-## 🚀 Quick Start
-
-### 1. Setup Environment
-
-```bash
-# Create virtual environment
 python -m venv venv
 
-# Activate environment
-# Windows:
+# Windows
 venv\Scripts\activate
-# Linux/Mac:
+
+# Linux / macOS
 source venv/bin/activate
 
-# Install dependencies
 pip install -r requirements.txt
 ```
 
-### 2. Run Sample Pipeline
-
-**Windows:**
-```bash
-run_sample.bat
-```
-
-**Linux/Mac:**
-```bash
-chmod +x run_sample.sh
-./run_sample.sh
-```
-
-### 3. Optimized Pipeline
+### 2. Download Product Images
 
 ```bash
-# Download sample images
-python src/download_images.py --input student_resource/dataset/sample_test.csv --out_dir images/sample --workers 4
-
-# Extract optimized embeddings
-python src/extract_embeddings.py --csv student_resource/dataset/sample_test.csv --image_dir images/sample --out_dir embeddings/sample
-
-# Train optimized model (quick mode)
-python src/train_baseline.py --train_csv student_resource/dataset/small_train.csv --emb_dir embeddings/small_train --out_dir models --quick 1 --cv_folds 3 --model optimized
-
-# Generate predictions
-python src/predict.py --model models/baseline_lgb.pkl --test_csv student_resource/dataset/sample_test.csv --emb_dir embeddings/sample --out submissions/sample_out.csv
+python src/download_images.py \
+  --input student_resource/dataset/train.csv \
+  --out_dir images/train \
+  --workers 8
 ```
 
-## 📁 Project Structure
+### 3. Extract Embeddings
 
+```bash
+python src/extract_embeddings.py \
+  --csv student_resource/dataset/train.csv \
+  --image_dir images/train \
+  --out_dir embeddings/train
 ```
-├── src/
-│   ├── download_images.py          # Robust image downloader with retries
-│   ├── extract_embeddings.py       # Optimized embeddings (MiniLM-L12-v2 + CLIP)
-│   ├── features.py                 # Feature engineering utilities
-│   ├── train_baseline.py           # LightGBM training with log1p transform
-│   └── predict.py                  # Prediction pipeline
+
+### 4. Train a Baseline Model
+
+```bash
+python src/train_baseline.py \
+  --train_csv student_resource/dataset/train.csv \
+  --emb_dir embeddings/train \
+  --out_dir models
+```
+
+### 5. Generate Predictions
+
+```bash
+python src/predict.py \
+  --model models/baseline_lgb.pkl \
+  --test_csv student_resource/dataset/test.csv \
+  --emb_dir embeddings/test \
+  --out submissions/test_out.csv
+```
+
+> **Important:** These commands describe the modular pipeline in the project notes. The exact command-line interfaces, model filenames, and feature formats must match the code in the checked-out repository. The original experimental notebooks and the modular LightGBM pipeline should not be assumed to be identical implementations.
+
+## Repository Structure
+
+A suggested modular organization is:
+
+```text
+.
 ├── student_resource/
-│   ├── dataset/                    # Training and test data
-│   └── src/                        # Original utilities
-├── images/                         # Downloaded product images
-├── embeddings/                     # Cached embeddings (.npy files)
-├── models/                         # Trained model artifacts
-├── submissions/                    # Final predictions
-├── requirements.txt                # Python dependencies
-├── run_sample.sh                   # Linux/Mac sample runner
-├── run_sample.bat                  # Windows sample runner
-└── README.md                       # This file
+│   └── dataset/
+│       ├── train.csv
+│       ├── test.csv
+│       └── sample_test.csv
+│
+├── src/
+│   ├── download_images.py
+│   ├── extract_embeddings.py
+│   ├── features.py
+│   ├── train_baseline.py
+│   └── predict.py
+│
+├── notebooks/
+│   └── experiments.ipynb
+│
+├── images/
+│   ├── train/
+│   └── test/
+│
+├── embeddings/
+│   ├── train/
+│   └── test/
+│
+├── models/
+├── submissions/
+├── amazon_ml_assets/
+│   └── amazon_ml_architecture.png
+│
+├── requirements.txt
+├── README.md
+└── LICENSE
 ```
 
-## 🏗️ System Architecture
+This is a suggested layout based on the documented scripts and artifacts; retain the actual filenames and folders used by your repository.
 
-Our solution uses a **Hybrid Multimodal Ensemble** strategy. We process text and images separately before fusing them into a shared latent space.
+## Technology Stack
 
-```mermaid
-graph TD
-    A[Product Image] -->|Marqo-B Encoder| B(Image Embedding)
-    C[Item Name] -->|Fine-tuned Qwen| D(Text Embedding)
-    E[Bullet Points] -->|Fine-tuned Qwen| F(Text Embedding)
-    G[Unit/Value] -->|Learnable Emb| H(Structured Embedding)
-    
-    B & D & F & H --> I{Gated Fusion Layer}
-    I --> J[Residual MLP Block]
-    J --> K[Log Price Prediction]
-    J --> L[LightGBM]
-    J --> N[XGBoost]
-    J --> O[CatBoost]
-    L --> M[Ensemble]
-    N --> M
-    O --> M
-    K --> M
-    M --> P((Final Price))
-```
+| Category | Technologies |
+|---|---|
+| Programming Language | Python |
+| Data Processing | NumPy, Pandas |
+| Classical ML | Scikit-learn |
+| Text Processing | TF-IDF, SVD |
+| NLP / Transformers | BERT, Hugging Face Transformers, PEFT/LoRA, Sentence Transformers |
+| Computer Vision | TensorFlow / Keras, EfficientNet, ResNet, CLIP, BLIP |
+| Gradient Boosting | XGBoost, LightGBM, CatBoost |
+| Deep Learning | TensorFlow, Keras, PyTorch |
+| Experiment Tracking | Weights & Biases (W&B) |
+| Execution Environment | Kaggle GPUs and other available GPU environments |
 
-## 🏗️ Key Components
+## Limitations and Reproducibility
 
-* **Text Encoder:** A **Qwen-4B variant** supervised fine-tuned on `(item_name, price)` pairs to capture price-sensitive semantics (e.g., differentiating "**Flagship Phone**" vs "**Budget Phone**").
-* **Image Encoder:** **marqo-ecommerce-embeddings-B**, a 200M-parameter model specialized for e-commerce visual similarity, producing **512-dim embeddings**.
-* **Structured Data:** Learnable embedding matrices (**32-dim**) for categorical units and numerical projection for scalar values.
-* **Fusion Head:** A **Gated Residual MLP** that learns dynamic weights for each modality (e.g., prioritizing text for electronics, images for fashion).
-    > 
+- The final notebook outputs and some model artifacts were lost during cleanup.
+- The available record contains summary-level results rather than complete training logs.
+- The exact hyperparameters, random seeds, fold assignments, and ensemble weights for the best experiment are not available in the summary.
+- GPU resource limitations restricted additional fine-tuning and experimentation.
+- The different model configurations documented here represent separate experiments or pipeline directions, not one combined trained model.
+- The approximate 45% validation SMAPE is the best measured result retained in the experiment summary; it should be reproduced before being presented as a verified benchmark.
 
----
+## Future Improvements
 
-## 🧠 Methodology
+1. **Improve Validation Methodology:** Preserve fold assignments, random seeds, model checkpoints, and complete metric logs.
+2. **Improve Text Representations:** Compare TF-IDF/SVD, MiniLM, and fine-tuned transformer embeddings under the same validation split.
+3. **Improve Visual Representations:** Compare EfficientNetV2B0 and CLIP embeddings with identical preprocessing and evaluation.
+4. **Explore Multimodal Fusion:** Test concatenation, gated fusion, and residual MLP architectures.
+5. **Improve Structured Features:** Strengthen brand, category, unit, and quantity extraction.
+6. **Tune Ensemble Weights:** Optimize blending weights using out-of-fold predictions rather than validation-set guesswork.
+7. **Improve Image Robustness:** Use consistent fallback handling and track missing/corrupted-image rates.
+8. **Improve Interpretability:** Use feature importance and suitable explainability methods to understand which catalog attributes influence price predictions.
+9. **Improve Experiment Tracking:** Save configurations, metrics, checkpoints, and artifacts using W&B or an equivalent tool.
 
-### 1. Data Analysis & Preprocessing
-
-* **Outlier Removal:** Filtered extreme price outliers ($<1\%$ of data) to stabilize the regression head.
-* **Feature Importance:** EDA revealed **item\_name** contained the strongest predictive signal, followed by structured metadata (value, unit).
-* **Extraction:** Regex-based parsing was used to separate numerical values (e.g., "500") from units (e.g., "GB", "ml").
-
-### 2. Training Strategy
-
-* **Loss Function:** **MSE on $\log(\text{price})$** to handle the skewed price distribution.
-* **Optimizer:** AdamW ($\text{lr}=1\text{e}-3$, $\text{weight\_decay}=1\text{e}-5$).
-* **Batch Size:** 64.
-* **Efficiency:** Image embeddings were **precomputed** to accelerate the training of the fusion head.
-
-### 3. Ensemble Logic
-
-The final prediction is a weighted average of the Deep Regressor and Gradient Boosters, favoring the Deep Model for representation learning while using Boosters for tabular pattern matching.
-
-```python
-final_pred_log = (
-    0.85 * mlp_pred_log + 
-    0.05 * lgb_pred_log + 
-    0.05 * xgb_pred_log + 
-    0.05 * cat_pred_log
-)
-final_price = expm1(final_pred_log)
-```
-
-## 📂 Repository Structure
-
-* `final_submission.ipynb` – Contains the full pipeline: Qwen Fine-Tuning, Embedding Extraction, Gated MLP Definition, and Ensemble logic.
-
-> 🚧 **Note:** Currently, the full training, preprocessing, and inference logic is consolidated in the Jupyter Notebooks provided above. We are in the process of refactoring this into a modular Python package structure for easier reproducibility.
-
----
-
-## 🛠️ Tech Stack
-
-| Category | Tools / Models |
-| :--- | :--- |
-| **Deep Learning** | PyTorch, Hugging Face Transformers |
-| **Encoders** | Qwen-4B (Text), Marqo-Ecommerce-B (Vision) |
-| **Boosting** | LightGBM, XGBoost, CatBoost |
-| **Hardware** | Trained on NVIDIA GPUs (Colab Pro / Local Cluster) |
-
-## 🎯 Features
-
-### Robust Image Pipeline
-- **Multi-threaded downloading** with retry logic and exponential backoff
-- **Error handling** for broken/missing images with detailed logging
-- **Progress tracking** with tqdm progress bars
-- **Fallback handling** for failed downloads
-
-### Optimized Embeddings
-- **Text Model**: sentence-transformers/all-MiniLM-L12-v2 (384-dim, Apache 2.0)
-  - Extremely fast & powerful for product descriptions
-  - Performs nearly as well as large BERTs but 10× lighter
-  - Trained on massive general-purpose text-pairs dataset
-- **Image Model**: openai/clip-vit-base-patch32 (512-dim, MIT)
-  - Works on general product images (trained on 400M+ image-text pairs)
-  - Handles objects, text-on-package, and background nicely
-  - Strong generalization for product-type images
-- **Caching System**: Efficient .npy storage for embeddings
-- **Fallback Mechanisms**: Robust error handling for missing models
-
-### Optimized Model
-- **LightGBM**: Gradient boosting with optimized hyperparameters
-- **Target Transform**: `log1p(price)` for better distribution
-- **Cross-Validation**: 5-fold stratified CV with SMAPE evaluation
-- **Feature Concatenation**: Text (384) + Image (512) = 896 dimensions
-- **SMAPE Optimization**: Direct optimization of challenge metric
-
-## 📊 Model Performance
-
-### Optimized Model (Target)
-- **SMAPE**: <20% on validation set (target)
-- **Features**: 896 dimensions (384 text + 512 image)
-- **Model**: LightGBM with log1p target transformation
-- **Training Time**: ~5-10 minutes for full dataset
-- **Prediction Time**: ~1 second for 75k samples
-- **Memory Efficient**: Uses optimized models with fallback mechanisms
-
-## 🔧 Configuration
-
-### Model Parameters
-- **LightGBM**: Optimized for regression with early stopping
-- **CLIP**: `openai/clip-vit-base-patch32` (512D embeddings)
-- **sBERT**: `all-MiniLM-L6-v2` (384D embeddings)
-
-### Feature Engineering
-- **IPQ Patterns**: 10+ regex patterns for quantity detection
-- **Premium Brands**: 50+ high-value brand keywords
-- **Categories**: 8 product categories with keyword matching
-
-## 🚀 Advanced Usage
-
-### Full Pipeline Training
-```bash
-# Download all images (75k samples)
-python src/download_images.py --input student_resource/dataset/train.csv --out_dir images/train --workers 16
-
-# Extract embeddings for full dataset
-python src/extract_embeddings.py --csv student_resource/dataset/train.csv --image_dir images/train --out_dir embeddings/train --model clip
-
-# Train full model (no --quick flag)
-python src/train_baseline.py --train_csv student_resource/dataset/train.csv --emb_dir embeddings/train --out_dir models --cv_folds 5
-
-# Generate final predictions
-python src/predict.py --model models/baseline_lgb.pkl --test_csv student_resource/dataset/test.csv --emb_dir embeddings/test --out submissions/test_out.csv
-```
-
-### Custom Feature Engineering
-```python
-from src.features import FeatureExtractor
-
-extractor = FeatureExtractor()
-features_df = extractor.extract_all_features(df)
-
-# Access specific features
-ipq_values = features_df['ipq']
-brand_features = features_df['has_premium_brand']
-category_features = features_df.filter(regex='category_')
-```
-
-### Model Evaluation
-```python
-from src.train_baseline import smape
-
-# Calculate SMAPE
-smape_score = smape(y_true, y_pred)
-print(f"SMAPE: {smape_score:.2f}%")
-```
-
-## 📈 Performance Optimization
-
-### GPU Acceleration
-- **CLIP**: Automatically uses GPU if available
-- **LightGBM**: CPU-optimized, GPU support available
-- **Batch Processing**: Efficient memory usage
-
-### Memory Management
-- **Embedding Caching**: Avoids recomputation
-- **Chunked Processing**: Handles large datasets
-- **Garbage Collection**: Automatic cleanup
-
-### Parallel Processing
-- **Image Download**: Multi-threaded with configurable workers
-- **Feature Extraction**: Vectorized operations
-- **Model Training**: Parallel cross-validation
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-1. **Image Download Failures**
-   ```bash
-   # Increase retry attempts
-   python src/download_images.py --retries 5 --workers 8
-   ```
-
-2. **Memory Issues**
-   ```bash
-   # Use smaller batch sizes
-   python src/extract_embeddings.py --batch_size 32
-   ```
-
-3. **Model Training Errors**
-   ```bash
-   # Use quick mode for testing
-   python src/train_baseline.py --quick 1 --cv_folds 3
-   ```
-
-### Logging
-All scripts include detailed logging. Check console output for:
-- Download progress and failures
-- Embedding extraction status
-- Model training metrics
-- Prediction validation
-
-## 📋 Requirements
-
-### Python Dependencies
-- `pandas>=1.5.0` - Data manipulation
-- `numpy>=1.21.0` - Numerical computing
-- `scikit-learn>=1.1.0` - Machine learning utilities
-- `lightgbm>=3.3.0` - Gradient boosting
-- `torch>=1.12.0` - Deep learning framework
-- `transformers>=4.20.0` - Hugging Face models
-- `sentence-transformers>=2.2.0` - Text embeddings
-- `Pillow>=9.0.0` - Image processing
-- `requests>=2.28.0` - HTTP requests
-- `tqdm>=4.64.0` - Progress bars
-
-### System Requirements
-- **RAM**: 8GB+ recommended
-- **Storage**: 10GB+ for images and embeddings
-- **GPU**: Optional but recommended for CLIP
-- **CPU**: Multi-core recommended for parallel processing
-
-## 🎯 Competition Strategy
-
-### Baseline Approach
-1. **Start with sample data** to validate pipeline
-2. **Use quick training** for initial experiments
-3. **Gradually scale up** to full dataset
-4. **Monitor SMAPE scores** throughout development
-
-### Advanced Techniques
-1. **Ensemble Methods**: Combine multiple models
-2. **Feature Selection**: Remove unimportant features
-3. **Hyperparameter Tuning**: Optimize model parameters
-4. **Data Augmentation**: Synthetic data generation
-
-### Submission Checklist
-- [ ] `submissions/test_out.csv` matches expected format
-- [ ] All predictions are positive floats
-- [ ] Same number of rows as test.csv
-- [ ] No external price lookup
-- [ ] Model size ≤ 8B parameters
-- [ ] MIT/Apache-2.0 license compatible
-
-## 📚 References
+## References
 
 - [Amazon ML Challenge 2025](https://unstop.com/competition/amazon-ml-challenge-2025)
 - [CLIP Paper](https://arxiv.org/abs/2103.00020)
 - [LightGBM Documentation](https://lightgbm.readthedocs.io/)
-- [Sentence-BERT](https://www.sbert.net/)
+- [Sentence Transformers Documentation](https://www.sbert.net/)
+- [Hugging Face Transformers](https://huggingface.co/docs/transformers/)
+- [PEFT Documentation](https://huggingface.co/docs/peft/)
 
-## 📄 License
+## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
-
-## 📞 Support
-
-For questions or issues:
-1. Check the troubleshooting section
-2. Review the logs for error messages
-3. Create an issue with detailed information
-4. Include system specifications and error traces
+Add or retain the license that actually applies to this repository. The project notes mention MIT; verify that a `LICENSE` file is present and that all included code and model assets are compatible before publishing.
 
 ---
 
-**Good luck with the competition! 🚀**
+**Amazon ML Challenge 2025 — Smart Product Pricing**
